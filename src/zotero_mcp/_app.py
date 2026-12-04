@@ -221,7 +221,11 @@ if _serverless.ENABLED:
     # zotero-cli: the decorators leave the tools as plain functions.
     mcp = _serverless.App()
 else:
+    from inspect import Parameter, signature
+    from typing import Annotated
+
     from fastmcp import FastMCP
+    from pydantic import Field
 
     from zotero_mcp._tool_schema import advertise, drop_null_defaults
 
@@ -251,11 +255,28 @@ else:
             if not multi_user_tool:
                 kwargs["tags"] = set(kwargs.get("tags") or ()) | {_multi_user.SINGLE_USER_TAG}
 
+            select_group = _multi_user.enabled() and name in _multi_user.GROUP_SCOPED_TOOLS
+
             def register(fn, decorator):
-                registered = sync_context(fn, shared_access=multi_user_tool)
+                registered = sync_context(
+                    fn, shared_access=multi_user_tool, select_group=select_group,
+                )
                 if kwargs.get("description"):
                     registered.__doc__ = None
                 advertise(registered, fn)
+                if select_group:
+                    sig = signature(registered)
+                    group = Parameter(
+                        "group_id", Parameter.KEYWORD_ONLY, default=None,
+                        annotation=Annotated[int | None, Field(
+                            gt=0, strict=True,
+                            description="Group ID from zotero_list_libraries. Omit for your personal library.",
+                        )],
+                    )
+                    registered.__signature__ = sig.replace(parameters=[*sig.parameters.values(), group])
+                    registered.__annotations__ = {
+                        **registered.__annotations__, "group_id": group.annotation,
+                    }
                 decorator(registered)
                 return sync_context(fn)
 

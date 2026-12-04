@@ -1699,10 +1699,12 @@ def main():
             sys.exit(1)
 
     elif args.command == "serve":
-        # Lazy import — triggers heavy dependencies (FastMCP, ChromaDB, etc.)
-        from zotero_mcp.server import mcp
+        from dotenv import load_dotenv
+
         from zotero_mcp import _multi_user
 
+        # Load the mode before importing the server so it can register the right tool schemas.
+        load_dotenv()
         # Get transport with a default value if not specified
         transport = getattr(args, "transport", "stdio")
         # Ensure environment is initialized (Claude config or standalone config)
@@ -1711,6 +1713,9 @@ def main():
             multi_user = _multi_user.enabled()
             if multi_user and transport != "streamable-http":
                 raise ValueError(f"{_multi_user.MODE_ENV} requires --transport streamable-http.")
+            # Lazy import — triggers heavy dependencies (FastMCP, ChromaDB, etc.)
+            from zotero_mcp.server import mcp
+
             if transport != "stdio":
                 from zotero_mcp._http_auth import configure_http_auth
 

@@ -1,6 +1,8 @@
 """Configuration and request identity for the shared Altero server."""
 
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 from urllib.parse import urlsplit
 
 MODE_ENV = "ZOTERO_MCP_MULTI_USER"
@@ -35,6 +37,25 @@ MULTI_USER_TOOLS = frozenset({
     "zotero_set_item_collections",
     "zotero_update_item",
 })
+
+
+# The standard connector's search/fetch contract has fixed argument names.
+GROUP_SCOPED_TOOLS = MULTI_USER_TOOLS - {"zotero_list_libraries", "search", "fetch"}
+
+_group_id: ContextVar[int | None] = ContextVar("altero_group_id", default=None)
+
+
+def active_group_id() -> int | None:
+    return _group_id.get()
+
+
+@contextmanager
+def group_scope(group_id: int | None):
+    token = _group_id.set(group_id)
+    try:
+        yield
+    finally:
+        _group_id.reset(token)
 
 
 def enabled() -> bool:

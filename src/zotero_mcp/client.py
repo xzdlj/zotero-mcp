@@ -231,7 +231,7 @@ def get_active_group_id() -> int:
     ``get_zotero_client()`` is currently scoped to."""
 
     if _multi_user.enabled():
-        return 0
+        return _multi_user.active_group_id() or 0
     override = _current_override()
     library_id = override.get("library_id") or os.getenv("ZOTERO_LIBRARY_ID") or "0"
     library_type = override.get("library_type") or os.getenv("ZOTERO_LIBRARY_TYPE", "user")
@@ -382,6 +382,36 @@ class AttachmentDownloadResult:
     errors: list[str]
 
 
+def _shared_zotero_client(group_id: int | None = None) -> zotero.Zotero:
+    identity = _multi_user.request_identity()
+    endpoint = _multi_user.api_url()
+    http = _pyzotero_httpx()
+    base_url = http.URL(endpoint)
+    origin = (base_url.scheme, base_url.host, base_url.port)
+
+    def require_altero_origin(request):
+        url = request.url
+        if (url.scheme, url.host, url.port) != origin:
+            # Avoid UnsupportedProtocol: Pyzotero handles it by opening file URLs.
+            raise ValueError("Altero API request left the configured origin.")
+
+    zot = zotero.Zotero(
+        library_id=identity.client_id if group_id is None else str(group_id),
+        library_type="user" if group_id is None else "group",
+        api_key=identity.token,
+    )
+    zot.endpoint = endpoint
+    zot.client.follow_redirects = False
+    zot.client.event_hooks["request"].append(require_altero_origin)
+    return zot
+
+
+def list_shared_groups() -> list[dict]:
+    """Altero returns memberships readable by the authenticated API key."""
+    zot = _shared_zotero_client()
+    return zot.everything(zot.groups(limit=100))
+
+
 def get_zotero_client() -> zotero.Zotero:
     """
     Get authenticated Zotero client using environment variables.
@@ -396,23 +426,7 @@ def get_zotero_client() -> zotero.Zotero:
         ValueError: If required environment variables are missing.
     """
     if _multi_user.enabled():
-        identity = _multi_user.request_identity()
-        endpoint = _multi_user.api_url()
-        http = _pyzotero_httpx()
-        base_url = http.URL(endpoint)
-        origin = (base_url.scheme, base_url.host, base_url.port)
-
-        def require_altero_origin(request):
-            url = request.url
-            if (url.scheme, url.host, url.port) != origin:
-                # Avoid UnsupportedProtocol: Pyzotero handles it by opening file URLs.
-                raise ValueError("Altero API request left the configured origin.")
-
-        zot = zotero.Zotero(library_id=identity.client_id, library_type="user", api_key=identity.token)
-        zot.endpoint = endpoint
-        zot.client.follow_redirects = False
-        zot.client.event_hooks["request"].append(require_altero_origin)
-        return zot
+        return _shared_zotero_client(_multi_user.active_group_id())
 
     # Runtime overrides take precedence over environment variables
     override = _current_override()

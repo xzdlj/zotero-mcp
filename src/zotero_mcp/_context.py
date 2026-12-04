@@ -88,7 +88,7 @@ def on_sessionless_http() -> bool:
     return request is not None and http_session_key(request) is None
 
 
-def sync_context(fn, *, shared_access: bool | None = None):
+def sync_context(fn, *, shared_access: bool | None = None, select_group: bool = False):
     """Wrap a sync tool so the ``ctx`` FastMCP injects is a SyncContext.
 
     Anything else passed as ``ctx`` (the CLI's and the tests' stand-ins) goes
@@ -102,15 +102,28 @@ def sync_context(fn, *, shared_access: bool | None = None):
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
-        if shared_access is not None and _multi_user.enabled():
-            if not shared_access:
-                raise ToolError("This tool is unavailable in shared Altero mode.")
-            _multi_user.request_identity()
-
         ctx = kwargs.get("ctx")
         if isinstance(ctx, Context):
             kwargs["ctx"] = SyncContext(ctx)
         try:
+            if shared_access is not None and _multi_user.enabled():
+                if not shared_access:
+                    raise ToolError("This tool is unavailable in shared Altero mode.")
+                _multi_user.request_identity()
+
+                group_id = kwargs.pop("group_id", None) if select_group else None
+                if group_id is not None:
+                    from zotero_mcp import client as _client
+
+                    try:
+                        groups = _client.list_shared_groups()
+                    except Exception:
+                        raise ToolError("Could not verify group access with Altero.") from None
+                    if not any(str(group.get("id")) == str(group_id) for group in groups):
+                        raise ToolError(f"Group {group_id} is not accessible to this Altero key.")
+                with _multi_user.group_scope(group_id):
+                    return fn(*args, **kwargs)
+
             session = http_session_key()
             if session is None:
                 return fn(*args, **kwargs)

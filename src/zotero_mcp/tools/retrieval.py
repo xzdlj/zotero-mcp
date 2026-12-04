@@ -938,9 +938,9 @@ def get_tags(
     name="zotero_list_libraries",
     description=(
         "List the libraries you can switch to: the personal library, group "
-        "libraries (with group IDs) and, in local mode, RSS feeds, each with "
-        "its item count. Use it to get an ID for zotero_switch_library. The "
-        "active library is not marked."
+        "libraries (with group IDs) and, in local mode, RSS feeds. On a "
+        "shared Altero server, pass a listed `group_id` to a library tool. "
+        "In other modes use zotero_switch_library."
     ),
 )
 @with_zotero_api_lock
@@ -1014,7 +1014,6 @@ def list_libraries(*, ctx: Context) -> str:
                 reader.close()
         else:
             # Web mode: query groups via pyzotero
-            zot = _client.get_zotero_client()
             output.append("## User Library")
             user_id = (
                 _multi_user.request_identity().client_id
@@ -1024,7 +1023,10 @@ def list_libraries(*, ctx: Context) -> str:
             output.append("")
 
             try:
-                groups = [] if _multi_user.enabled() else zot.groups()
+                groups = (
+                    _client.list_shared_groups()
+                    if _multi_user.enabled() else _client.get_zotero_client().groups()
+                )
                 if groups:
                     output.append("## Group Libraries")
                     for group in groups:
@@ -1035,12 +1037,21 @@ def list_libraries(*, ctx: Context) -> str:
                         )
                     output.append("")
             except Exception:
+                groups = None
                 output.append("*Could not retrieve group libraries.*\n")
 
-            output.append("*Note: RSS feeds are only accessible in local mode.*")
+            if _multi_user.enabled() and groups == []:
+                output.append("*No group libraries are accessible to this API key.*")
+            elif not _multi_user.enabled():
+                output.append("*Note: RSS feeds are only accessible in local mode.*")
 
         output.append("")
-        if not _multi_user.enabled():
+        if _multi_user.enabled():
+            output.append(
+                "Pass `group_id` on a tool call to use a group library. "
+                "Omit it to use your personal library."
+            )
+        else:
             output.append(
                 "Use `zotero_switch_library` to switch to a different library."
             )

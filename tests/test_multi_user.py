@@ -8,7 +8,9 @@ import pytest
 from starlette.testclient import TestClient
 
 from zotero_mcp import _http_auth, _multi_user, client
-from zotero_mcp.server import mcp
+from zotero_mcp._app import _ZoteroMCP
+from zotero_mcp.resources import item_resource
+from zotero_mcp.tools import connectors, retrieval, search, write
 
 ALTERO_URL = "https://altero.test"
 KEYS = {"alice-key": "11", "bob-key": "42"}
@@ -54,6 +56,8 @@ def test_client_needs_current_request_identity(mode, monkeypatch):
 def test_two_altero_users_share_mcp_with_separate_credentials(mode, monkeypatch, tmp_path):
     keys = KEYS.copy()
     writes = []
+    group_reads = []
+    memberships = {"11": {7, 9}, "42": set()}
 
     def resolve_key(request):
         assert str(request.url) == f"{ALTERO_URL}/keys/current"
@@ -79,7 +83,24 @@ def test_two_altero_users_share_mcp_with_separate_credentials(mode, monkeypatch,
             return upstream_http.Response(200, json=[{"field": "title"}])
         if request.url.path == "/items/new":
             return upstream_http.Response(200, json={"itemType": "journalArticle", "title": ""})
-        assert request.url.path.startswith(f"/users/{user_id}/")
+        path = request.url.path
+        if path == f"/users/{user_id}/groups":
+            groups = sorted(memberships[user_id])
+            start = int(request.url.params.get("start", "0"))
+            body = [{"id": group, "data": {"name": f"Group {group}"}} for group in groups[start:start + 1]]
+            headers = (
+                {"Link": f'<{ALTERO_URL}{path}?start={start + 1}>; rel="next"'}
+                if start + 1 < len(groups) else {}
+            )
+            return upstream_http.Response(200, json=body, headers=headers)
+        if path.startswith("/groups/"):
+            group = int(path.split("/")[2])
+            group_reads.append((user_id, group, request.method))
+            # Simulate an API where a public group can otherwise be read by anyone.
+            title = f"Group title for {group}"
+        else:
+            assert path.startswith(f"/users/{user_id}/")
+            title = f"Private title for {user_id}"
         if request.method == "POST":
             writes.append((user_id, request.url.path, request.content))
             return upstream_http.Response(200, json={
@@ -87,7 +108,7 @@ def test_two_altero_users_share_mcp_with_separate_credentials(mode, monkeypatch,
             })
         item = {"key": ITEM_KEY, "version": 1, "data": {
             "key": ITEM_KEY, "version": 1, "itemType": "journalArticle",
-            "title": f"Private title for {user_id}",
+            "title": title,
         }}
         if request.url.path.endswith(f"/items/{ITEM_KEY}"):
             return upstream_http.Response(200, json=item)
@@ -98,8 +119,14 @@ def test_two_altero_users_share_mcp_with_separate_credentials(mode, monkeypatch,
         return zotero_factory(client=upstream, **kwargs)
 
     monkeypatch.setattr(client.zotero, "Zotero", create_mock_zotero)
-    monkeypatch.setattr(mcp, "auth", None)
-    monkeypatch.setattr(mcp, "_transforms", list(mcp._transforms))
+    mcp = _ZoteroMCP("Shared Altero test")
+    for fn in (
+        retrieval.get_item_metadata, retrieval.list_libraries, retrieval.get_recent,
+        search.search_items, write.manage_collection, write.attach_file, write.add_item,
+    ):
+        mcp.tool(name="zotero_" + fn.__name__)(fn)
+    mcp.tool(name="search")(connectors.chatgpt_connector_search)
+    mcp.resource("zotero://items/{item_key}")(item_resource)
     monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
     config_dir = tmp_path / ".config" / "zotero-mcp"
     config_dir.mkdir(parents=True)
@@ -135,6 +162,11 @@ def test_two_altero_users_share_mcp_with_separate_credentials(mode, monkeypatch,
         names = {tool["name"] for tool in listed}
         assert {"zotero_search_items", "zotero_manage_collection"} <= names
         assert not names - _multi_user.MULTI_USER_TOOLS
+        properties = {tool["name"]: tool["inputSchema"]["properties"] for tool in listed}
+        assert "group_id" in properties["zotero_get_item_metadata"]
+        assert "group_id" in properties["zotero_manage_collection"]
+        assert "group_id" not in properties["zotero_list_libraries"]
+        assert "group_id" not in properties["search"]
         denied = call(test_client, "alice-key", "zotero_attach_file")
         assert denied.json().get("error") or denied.json()["result"]["isError"]
 
@@ -171,6 +203,37 @@ def test_two_altero_users_share_mcp_with_separate_credentials(mode, monkeypatch,
         })
         assert "accepts inline BibTeX or CSL JSON" in local_file.text
         assert len(writes) == 3
+
+        alice_libraries = call(test_client, "alice-key", "zotero_list_libraries").text
+        assert "libraryID=11" in alice_libraries
+        assert "Group 7" in alice_libraries and "Group 9" in alice_libraries
+        bob_libraries = call(test_client, "bob-key", "zotero_list_libraries").text
+        assert "libraryID=42" in bob_libraries and "No group libraries" in bob_libraries
+        assert "Group 7" not in bob_libraries and "Group 9" not in bob_libraries
+
+        group_item = {"item_key": ITEM_KEY, "group_id": 9}
+        read_group = call(test_client, "alice-key", "zotero_get_item_metadata", group_item)
+        assert "Group title for 9" in read_group.text
+        denied_group = call(test_client, "bob-key", "zotero_get_item_metadata", group_item)
+        assert "not accessible" in denied_group.text
+        assert not any(user_id == "42" for user_id, _, _ in group_reads)
+        invalid_group = call(test_client, "alice-key", "zotero_get_item_metadata", {
+            "item_key": ITEM_KEY, "group_id": 0,
+        })
+        assert invalid_group.json().get("error") or invalid_group.json()["result"]["isError"]
+
+        group_write = call(test_client, "alice-key", "zotero_manage_collection", {
+            "group_id": 7, "action": "create", "name": "Group collection",
+        })
+        assert "NEWC2345" in group_write.text
+        assert writes[-1][:2] == ("11", "/groups/7/collections")
+
+        personal = call(test_client, "alice-key", "zotero_get_item_metadata", {"item_key": ITEM_KEY})
+        assert "Private title for 11" in personal.text
+        memberships["11"].remove(9)
+        revoked = call(test_client, "alice-key", "zotero_get_item_metadata", group_item)
+        assert "not accessible" in revoked.text
+        assert group_reads.count(("11", 9, "GET")) == 1
 
         empty = call(test_client, "alice-key", "zotero_search_items", {"query": "missing paper"})
         assert "No items found" in empty.text, empty.text
