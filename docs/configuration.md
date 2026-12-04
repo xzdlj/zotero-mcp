@@ -245,6 +245,35 @@ token in a URL, and note that an MCP session ID or SSE `session_id` is not a
 credential. Client examples: [authenticated HTTP clients](getting-started.md#authenticated-http-clients);
 ChatGPT: [Secure MCP Tunnel](getting-started.md#integrating-with-openais-chatgpt).
 
+### Shared Altero server with per-user API keys
+
+Enable this mode to serve multiple Altero users from one Streamable HTTP MCP
+endpoint. Set the URL to your Altero Web API base, as configured in Zotero
+Desktop. Remove `ZOTERO_API_KEY` and `ZOTERO_MCP_AUTH_TOKEN` from the server
+environment and its configuration before starting it.
+
+```bash
+export ZOTERO_MCP_MULTI_USER=true
+export ZOTERO_LOCAL=false
+export ZOTERO_API_URL=https://altero.example.org
+zotero-mcp serve --transport streamable-http --host 127.0.0.1 --port 8000
+```
+
+Each user creates an API key under **Settings → API keys** in Altero. Connect the
+MCP client to `/mcp` and configure the client to send
+`Authorization: Bearer <that user's Altero API key>` on every request. Altero
+verifies the key and identifies its owner via `/keys/current`. MCP uses that
+owner's personal library and the same key for reads and writes. Altero enforces
+the key's permissions and revocation. Serve the MCP endpoint over HTTPS when
+clients connect remotely.
+
+This mode uses stateless Streamable HTTP. It supports personal-library metadata,
+collections, notes, indexed full text, and item creation from inline BibTeX or
+CSL JSON. Group switching, server-side files, attachment downloads/uploads,
+external identifier imports, and the shared semantic index are unavailable in
+this mode. The Bearer header carries an Altero API key created in Settings.
+Altero OAuth access tokens use a different flow.
+
 ## Text extraction settings
 
 PDFs are parsed with [pdf-inspector](https://github.com/firecrawl/pdf-inspector), which produces Markdown with the document's heading structure intact. These keys live under `semantic_search.extraction` in `~/.config/zotero-mcp/config.json`:

@@ -10,7 +10,7 @@ import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from zotero_mcp import _serverless
+from zotero_mcp import _multi_user, _serverless
 from zotero_mcp._context import sync_context
 from zotero_mcp._version import __version__
 from zotero_mcp.utils import is_local_mode
@@ -202,7 +202,8 @@ async def server_lifespan(server: "FastMCP"):
         except Exception as e:
             sys.stderr.write(f"Warning: Zotero schema refresh task failed: {e}\n")
 
-    asyncio.create_task(_background_update())
+    if not _multi_user.enabled():
+        asyncio.create_task(_background_update())
     asyncio.create_task(_refresh_schema())
 
     yield {}
@@ -243,9 +244,15 @@ else:
 
         def tool(self, name_or_fn=None, **kwargs):
             kwargs.setdefault("output_schema", None)
+            name = kwargs.get("name") or (
+                name_or_fn.__name__ if callable(name_or_fn) else name_or_fn
+            )
+            multi_user_tool = name in _multi_user.MULTI_USER_TOOLS
+            if not multi_user_tool:
+                kwargs["tags"] = set(kwargs.get("tags") or ()) | {_multi_user.SINGLE_USER_TAG}
 
             def register(fn, decorator):
-                registered = sync_context(fn)
+                registered = sync_context(fn, shared_access=multi_user_tool)
                 if kwargs.get("description"):
                     registered.__doc__ = None
                 advertise(registered, fn)
@@ -275,7 +282,7 @@ else:
             # Resources read the active library too, which on HTTP is the
             # client session's (#739).
             register = super().resource(uri, **kwargs)
-            return lambda fn: register(sync_context(fn))
+            return lambda fn: register(sync_context(fn, shared_access=True))
 
     # Create an MCP server (fastmcp 2.14+ no longer accepts `dependencies`)
     mcp = _ZoteroMCP("Zotero", version=__version__, lifespan=server_lifespan)

@@ -546,3 +546,26 @@ with patch.object(FastMCP, "run", capture_run), \
     }
     assert dotenv_token not in result.stdout + result.stderr
     assert TOKEN not in result.stdout + result.stderr
+
+
+def test_cli_starts_altero_multi_user_mode_stateless(cli_fixture, monkeypatch):
+    cli_fixture.write_config({
+        "ZOTERO_MCP_MULTI_USER": "true",
+        "ZOTERO_LOCAL": "false",
+        "ZOTERO_API_URL": "https://altero.example.org",
+    })
+    monkeypatch.setattr(cli_fixture.mcp, "_transforms", list(cli_fixture.mcp._transforms))
+    cli_fixture.invoke("serve", "--transport", "streamable-http")
+    assert cli_fixture.run.call_args.kwargs["stateless_http"] is True
+    cli_fixture.preimport.assert_not_called()
+    cli_fixture.warmup.assert_not_called()
+
+
+@pytest.mark.parametrize("transport", ["stdio", "sse"])
+def test_cli_disallows_other_transports_in_altero_multi_user_mode(transport, cli_fixture, capsys):
+    cli_fixture.write_config({"ZOTERO_MCP_MULTI_USER": "true"})
+    with pytest.raises(SystemExit) as caught:
+        cli_fixture.invoke("serve", "--transport", transport)
+    assert caught.value.code == 2
+    assert "requires --transport streamable-http" in capsys.readouterr().err
+    cli_fixture.run.assert_not_called()

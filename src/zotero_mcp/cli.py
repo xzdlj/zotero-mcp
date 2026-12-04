@@ -1701,11 +1701,16 @@ def main():
     elif args.command == "serve":
         # Lazy import — triggers heavy dependencies (FastMCP, ChromaDB, etc.)
         from zotero_mcp.server import mcp
+        from zotero_mcp import _multi_user
+
         # Get transport with a default value if not specified
         transport = getattr(args, "transport", "stdio")
         # Ensure environment is initialized (Claude config or standalone config)
         try:
             setup_zotero_environment(validate_http_auth=transport != "stdio")
+            multi_user = _multi_user.enabled()
+            if multi_user and transport != "streamable-http":
+                raise ValueError(f"{_multi_user.MODE_ENV} requires --transport streamable-http.")
             if transport != "stdio":
                 from zotero_mcp._http_auth import configure_http_auth
 
@@ -1730,14 +1735,21 @@ def main():
         # startup, never crashes the server if loading fails.
         # Windows only: get the ChromaDB import onto the main thread before any
         # worker thread can attempt it (#485). Must precede the warmup thread.
-        _preimport_semantic_search_on_main_thread()
-        _warmup_reranker_in_background()
+        if multi_user:
+            mcp.disable(tags={_multi_user.SINGLE_USER_TAG})
+            mcp.disable(components={"prompt"})
+        else:
+            _preimport_semantic_search_on_main_thread()
+            _warmup_reranker_in_background()
         if transport == "stdio":
             mcp.run(transport="stdio")
         elif transport == "streamable-http":
             host = getattr(args, "host", "localhost")
             port = getattr(args, "port", 8000)
-            mcp.run(transport="streamable-http", host=host, port=port, **_http_guard_kwargs(mcp, "streamable-http", host))
+            kwargs = _http_guard_kwargs(mcp, "streamable-http", host)
+            if multi_user:
+                kwargs["stateless_http"] = True
+            mcp.run(transport="streamable-http", host=host, port=port, **kwargs)
         elif transport == "sse":
             host = getattr(args, "host", "localhost")
             port = getattr(args, "port", 8000)

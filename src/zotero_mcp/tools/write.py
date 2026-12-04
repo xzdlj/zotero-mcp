@@ -19,6 +19,7 @@ import requests
 from pyzotero.zotero_errors import TooManyRequestsError, TooManyRetriesError
 from unidecode import unidecode
 
+from zotero_mcp import _multi_user
 from zotero_mcp import citation_import as _citation_import
 from zotero_mcp import client as _client
 from zotero_mcp import library as _library
@@ -5983,11 +5984,11 @@ def _format_batch_result(header: str, results: list[dict]) -> str:
                 lines.append(line)
             else:
                 lines.append(f"{i}. ❌ {r['title']}: {r['error']}")
-    lines.append("")
-    lines.append(
-        "_Note: To include new items in semantic search, run "
-        "zotero_update_search_database._"
-    )
+    if not _multi_user.enabled():
+        lines.extend([
+            "",
+            "_Note: To include new items in semantic search, run zotero_update_search_database._",
+        ])
     return "\n".join(lines)
 
 
@@ -6406,6 +6407,13 @@ def add_item(
         "create_missing_collections": create_missing_collections,
         "ctx": ctx,
     }
+
+    if _multi_user.enabled():
+        if resolved == "bibtex" and not _is_citation_path(source, _BIBTEX_EXTS):
+            return add_by_bibtex(bibtex=source, attach_mode="none", **common)
+        if resolved == "csl_json" and not _is_citation_path(source, _CSL_JSON_EXTS):
+            return add_by_csl_json(csl_json=source, attach_mode="none", **common)
+        return "Error: Shared Altero mode accepts inline BibTeX or CSL JSON for new items."
 
     if resolved == "doi":
         return add_by_doi(doi=source, attach_mode=attach_mode, **common)

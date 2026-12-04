@@ -11,7 +11,7 @@ from typing import Literal
 
 from zotero_mcp import client as _client
 from zotero_mcp import library as _library
-from zotero_mcp import _serverless
+from zotero_mcp import _multi_user, _serverless
 from zotero_mcp import search_semantics as _semantics
 from zotero_mcp import utils as _utils
 from zotero_mcp._app import mcp
@@ -652,7 +652,7 @@ def search_items(
                         fallback_strategy = "full-text search"
 
                 # Strategy 4: Semantic search (if database exists)
-                if not _check_cascade_timeout() and not items:
+                if not _check_cascade_timeout() and not items and not _multi_user.enabled():
                     try:
                         config_path = Path.home() / ".config" / "zotero-mcp" / "config.json"
                         if config_path.exists() and _serverless.ENABLED:

@@ -8,7 +8,7 @@ build a coroutine nobody awaits and the client never sees the message.
 
 import functools
 
-from zotero_mcp import _serverless
+from zotero_mcp import _multi_user, _serverless
 from zotero_mcp.strict_sqlite import StrictSqliteViolation
 
 if _serverless.ENABLED:
@@ -88,7 +88,7 @@ def on_sessionless_http() -> bool:
     return request is not None and http_session_key(request) is None
 
 
-def sync_context(fn):
+def sync_context(fn, *, shared_access: bool | None = None):
     """Wrap a sync tool so the ``ctx`` FastMCP injects is a SyncContext.
 
     Anything else passed as ``ctx`` (the CLI's and the tests' stand-ins) goes
@@ -96,10 +96,17 @@ def sync_context(fn):
     session's active library (#739), so one client's zotero_switch_library
     does not move another's; stdio has one client per process and keeps the
     process-wide library. Resources are wrapped too, for the library part.
+    On the shared Altero server, only reviewed MCP handlers may run and each
+    call must carry a verified identity.
     """
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
+        if shared_access is not None and _multi_user.enabled():
+            if not shared_access:
+                raise ToolError("This tool is unavailable in shared Altero mode.")
+            _multi_user.request_identity()
+
         ctx = kwargs.get("ctx")
         if isinstance(ctx, Context):
             kwargs["ctx"] = SyncContext(ctx)

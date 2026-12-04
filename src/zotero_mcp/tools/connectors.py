@@ -5,6 +5,7 @@ import os
 import uuid
 from pathlib import Path
 
+from zotero_mcp import _multi_user
 from zotero_mcp import library as _library
 from zotero_mcp import utils as _utils
 from zotero_mcp._app import mcp
@@ -53,17 +54,18 @@ def chatgpt_connector_search(
     # an empty answer all fall through to keyword search, so a core install
     # still gives the connector something to cite.
     hits: list[tuple[str, str]] = []
-    try:
-        from zotero_mcp.semantic_search import create_semantic_search
+    if not _multi_user.enabled():
+        try:
+            from zotero_mcp.semantic_search import create_semantic_search
 
-        config_path = Path.home() / ".config" / "zotero-mcp" / "config.json"
-        search = create_semantic_search(str(config_path))
-        results = search.search(query=query, limit=default_limit, filters=None) or {}
-        for r in results.get("results", []):
-            data = (r.get("zotero_item") or {}).get("data", {})
-            hits.append((r.get("item_key") or "", data.get("title", "")))
-    except Exception as e:
-        ctx.info(f"Semantic search unavailable, using keyword search: {e}")
+            config_path = Path.home() / ".config" / "zotero-mcp" / "config.json"
+            search = create_semantic_search(str(config_path))
+            results = search.search(query=query, limit=default_limit, filters=None) or {}
+            for r in results.get("results", []):
+                data = (r.get("zotero_item") or {}).get("data", {})
+                hits.append((r.get("item_key") or "", data.get("title", "")))
+        except Exception as e:
+            ctx.info(f"Semantic search unavailable, using keyword search: {e}")
     if not hits:
         try:
             items = _library.get_library_backend().search_items(
@@ -139,7 +141,7 @@ def connector_fetch(
         zotero_url = f"zotero://select/items/{item_key}"
         # Prefer web URL for connectors; fall back to zotero:// if unknown
         lib_type = (os.getenv("ZOTERO_LIBRARY_TYPE", "user") or "user").lower()
-        lib_id = os.getenv("ZOTERO_LIBRARY_ID", "")
+        lib_id = "" if _multi_user.enabled() else os.getenv("ZOTERO_LIBRARY_ID", "")
         if lib_type not in ["user", "group"]:
             lib_type = "user"
         web_url = f"https://www.zotero.org/{'users' if lib_type=='user' else 'groups'}/{lib_id}/items/{item_key}" if lib_id else ""

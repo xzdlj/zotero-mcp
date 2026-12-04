@@ -9,6 +9,7 @@ import time as _time
 from typing import Literal
 
 
+from zotero_mcp import _multi_user
 from zotero_mcp import client as _client
 from zotero_mcp import library as _library
 from zotero_mcp import utils as _utils
@@ -241,6 +242,9 @@ def get_item_fulltext(
                 )
         except Exception as fulltext_error:
             ctx.info(f"Couldn't retrieve indexed full text: {str(fulltext_error)}")
+
+        if _multi_user.enabled():
+            return f"{metadata}\n\n---\n\nNo indexed full text available in Altero."
 
         # If we couldn't get indexed full text, try to download and convert the file
         try:
@@ -1012,13 +1016,15 @@ def list_libraries(*, ctx: Context) -> str:
             # Web mode: query groups via pyzotero
             zot = _client.get_zotero_client()
             output.append("## User Library")
-            output.append(
-                f"- **My Library** (libraryID={os.getenv('ZOTERO_LIBRARY_ID', '?')})"
+            user_id = (
+                _multi_user.request_identity().client_id
+                if _multi_user.enabled() else os.getenv("ZOTERO_LIBRARY_ID", "?")
             )
+            output.append(f"- **My Library** (libraryID={user_id})")
             output.append("")
 
             try:
-                groups = zot.groups()
+                groups = [] if _multi_user.enabled() else zot.groups()
                 if groups:
                     output.append("## Group Libraries")
                     for group in groups:
@@ -1034,9 +1040,10 @@ def list_libraries(*, ctx: Context) -> str:
             output.append("*Note: RSS feeds are only accessible in local mode.*")
 
         output.append("")
-        output.append(
-            "Use `zotero_switch_library` to switch to a different library."
-        )
+        if not _multi_user.enabled():
+            output.append(
+                "Use `zotero_switch_library` to switch to a different library."
+            )
 
         return "\n".join(output)
 

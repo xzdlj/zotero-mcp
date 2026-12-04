@@ -23,7 +23,7 @@ import httpx
 from dotenv import load_dotenv
 from pyzotero import zotero
 
-from zotero_mcp import schema
+from zotero_mcp import _multi_user, schema
 from zotero_mcp.extract import (
     categorize_attachment,
     extract_file,
@@ -230,6 +230,8 @@ def get_active_group_id() -> int:
     """group_id (0 = personal, else Zotero groupID) of the library
     ``get_zotero_client()`` is currently scoped to."""
 
+    if _multi_user.enabled():
+        return 0
     override = _current_override()
     library_id = override.get("library_id") or os.getenv("ZOTERO_LIBRARY_ID") or "0"
     library_type = override.get("library_type") or os.getenv("ZOTERO_LIBRARY_TYPE", "user")
@@ -393,6 +395,25 @@ def get_zotero_client() -> zotero.Zotero:
     Raises:
         ValueError: If required environment variables are missing.
     """
+    if _multi_user.enabled():
+        identity = _multi_user.request_identity()
+        endpoint = _multi_user.api_url()
+        http = _pyzotero_httpx()
+        base_url = http.URL(endpoint)
+        origin = (base_url.scheme, base_url.host, base_url.port)
+
+        def require_altero_origin(request):
+            url = request.url
+            if (url.scheme, url.host, url.port) != origin:
+                # Avoid UnsupportedProtocol: Pyzotero handles it by opening file URLs.
+                raise ValueError("Altero API request left the configured origin.")
+
+        zot = zotero.Zotero(library_id=identity.client_id, library_type="user", api_key=identity.token)
+        zot.endpoint = endpoint
+        zot.client.follow_redirects = False
+        zot.client.event_hooks["request"].append(require_altero_origin)
+        return zot
+
     # Runtime overrides take precedence over environment variables
     override = _current_override()
     library_id = override.get("library_id") or os.getenv("ZOTERO_LIBRARY_ID")
@@ -462,6 +483,9 @@ def get_web_zotero_client() -> zotero.Zotero | None:
     Returns:
         A web API Zotero client instance, or None if credentials are not available.
     """
+    if _multi_user.enabled():
+        return get_zotero_client()
+
     library_id = os.getenv("ZOTERO_LIBRARY_ID")
     library_type = os.getenv("ZOTERO_LIBRARY_TYPE", "user")
     api_key = os.getenv("ZOTERO_API_KEY")
@@ -1030,7 +1054,7 @@ def generate_bibtex(item: dict[str, Any]) -> str:
     try:
         from zotero_mcp.better_bibtex_client import ZoteroBetterBibTexAPI
 
-        if item_key:
+        if item_key and not _multi_user.enabled():
             bibtex = ZoteroBetterBibTexAPI()
 
             if bibtex.is_zotero_running():
